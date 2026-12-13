@@ -31,6 +31,7 @@
     collapsed: new Set(),
     pending: new Map(), // id -> 'apply' | 'delete'（マスク処理）
     renames: new Map(), // id -> 元の名前（変更済みのもの）
+    visChanges: new Map(), // id -> 元の hidden（表示切り替え済みのもの）
     source: 'psd',      // 'psd' | 'clip'
     clipNotes: new Map(), // CLIP読み込み時: layer -> [{ key, msg }]
     thumbs: true,
@@ -144,7 +145,7 @@
     ui.dash.classList.toggle('hidden', name !== 'dash');
   }
 
-  const changeCount = () => state.pending.size + state.renames.size;
+  const changeCount = () => state.pending.size + state.renames.size + state.visChanges.size;
 
   function handleFile(file) {
     if (!file) return;
@@ -195,6 +196,7 @@
     state.collapsed.clear();
     state.pending.clear();
     state.renames.clear();
+    state.visChanges.clear();
     thumbCache.clear();
     buildModel();
     showView('dash');
@@ -234,6 +236,7 @@
     state.psd = null;
     state.pending.clear();
     state.renames.clear();
+    state.visChanges.clear();
     compositeGen++;
     showView('upload');
   });
@@ -538,8 +541,8 @@
   function makeRow(n, ctx, showPath) {
     const l = n.layer;
     const row = h('div', {
-      class: ['row', n.isGroup && 'group', ctx && 'ctx', l.hidden && 'is-hidden', n.clipBase && 'clipped', n.clipChildren.length && 'clip-base',
-        hasMask(l) && 'has-mask', (state.pending.has(n.id) || state.renames.has(n.id)) && 'pending', (state.multi.has(n.id) || state.selected === n.id) && 'sel'].filter(Boolean).join(' '),
+      class: ['row', n.isGroup && 'group', ctx && 'ctx', l.hidden && 'is-hidden', !l.hidden && n.parent && isEffectivelyHidden(n.parent) && 'in-hidden', n.clipBase && 'clipped', n.clipChildren.length && 'clip-base',
+        hasMask(l) && 'has-mask', (state.pending.has(n.id) || state.renames.has(n.id) || state.visChanges.has(n.id)) && 'pending', (state.multi.has(n.id) || state.selected === n.id) && 'sel'].filter(Boolean).join(' '),
       role: 'treeitem', 'data-id': n.id,
       style: `--d:${showPath ? 0 : n.depth}`,
     });
@@ -548,7 +551,13 @@
       caret.addEventListener('click', e => { e.stopPropagation(); toggleGroup(n.id); });
       row.append(caret);
     } else row.append(h('span', { class: 'caret-sp' }));
-    row.append(svg(l.hidden ? ICON.eyeOff : ICON.eyeOn, 'eye' + (l.hidden ? '' : ' on')));
+    const eye = h('button', { class: 'eye-btn' + (l.hidden ? ' off' : ''), type: 'button',
+      title: (l.hidden ? '非表示' : '表示中') + '（クリックで切り替え／Alt+クリックでこれだけ表示）',
+      'aria-label': l.hidden ? '非表示（クリックで表示）' : '表示中（クリックで非表示）', 'aria-pressed': String(!l.hidden) });
+    eye.append(svg(l.hidden ? ICON.eyeOff : ICON.eyeOn, 'eye'));
+    eye.addEventListener('click', e => { e.stopPropagation(); e.altKey ? soloVisibility(n) : toggleVisibility(n); });
+    eye.addEventListener('dblclick', e => e.stopPropagation());
+    row.append(eye);
     if (n.clipBase) row.append(svg(ICON.clip, 'clip-arrow'));
     if (n.isGroup) row.append(svg(ICON.folder, 'ticon'));
     else {
@@ -760,7 +769,7 @@
       add('サイズ', `${layerW(l)} × ${layerH(l)} px`);
       add('位置', `x ${l.left || 0}, y ${l.top || 0}`);
     } else add('中身', `${n.children.filter(c => !c.isGroup).length} レイヤー / ${n.children.filter(c => c.isGroup).length} フォルダ`);
-    add('表示', l.hidden ? '非表示' : '表示');
+    add('表示', (l.hidden ? '非表示' : n.parent && isEffectivelyHidden(n.parent) ? '表示（親フォルダが非表示）' : '表示') + (state.visChanges.has(n.id) ? '　※変更済み' : ''));
     add('不透明度', `${Math.round((l.opacity ?? 1) * 100)}%` + (l.fillOpacity != null && l.fillOpacity < 0.999 ? ` ／ 塗り ${Math.round(l.fillOpacity * 100)}%` : ''));
     add('描画モード', BLEND_JA[l.blendMode] || l.blendMode || '通常');
     if (n.clipBase) add('クリップ先', n.clipBase.name || '(名称未設定)');
@@ -881,14 +890,63 @@
   function renameNode(n, newName) {
     applyNames([{ n, name: newName }], '名前の変更');
   }
+  /* ================= 表示／非表示 ================= */
+  function setHidden(n, hidden) {
+    const original = state.visChanges.has(n.id) ? state.visChanges.get(n.id) : !!n.layer.hidden;
+    n.layer.hidden = hidden;
+    if (hidden === original) state.visChanges.delete(n.id);
+    else state.visChanges.set(n.id, original);
+  }
+  // changes: [{ n, hidden }]
+  function applyVisibility(changes, label) {
+    const done = [];
+    for (const { n, hidden } of changes) {
+      if (!!n.layer.hidden === hidden) continue;
+      done.push({ id: n.id, before: !!n.layer.hidden, after: hidden });
+      setHidden(n, hidden);
+    }
+    if (done.length) {
+      state.history.push({ kind: 'vis', label, changes: done });
+      if (state.history.length > 100) state.history.shift();
+      refreshAfterVisibility();
+    }
+    return done.length;
+  }
+  function toggleVisibility(n) {
+    const hidden = !n.layer.hidden;
+    // 選択中の複数レイヤーの目を押したら、まとめて切り替える
+    const targets = state.multi.size > 1 && state.multi.has(n.id) ? [...state.multi].map(id => state.byId.get(id)).filter(Boolean) : [n];
+    applyVisibility(targets.map(t => ({ n: t, hidden })), hidden ? '非表示' : '表示');
+  }
+  // Photoshop の Alt+クリック：同じ階層の他のレイヤーを隠してこれだけ表示（もう一度で元に戻す）
+  function soloVisibility(n) {
+    const siblings = n.parent ? n.parent.children : state.roots;
+    const others = siblings.filter(s => s !== n);
+    const last = state.history[state.history.length - 1];
+    if (last && last.kind === 'vis' && last.soloId === n.id) { undoRename(); return; }
+    const count = applyVisibility([{ n, hidden: false }, ...others.map(s => ({ n: s, hidden: true }))], `「${n.name || '(名称未設定)'}」だけ表示`);
+    if (count) state.history[state.history.length - 1].soloId = n.id;
+  }
+  let visTimer = 0;
+  function refreshAfterVisibility() {
+    runChecks();
+    renderChecks();
+    renderPending();
+    renderTree();
+    renderDetail();
+    // 続けて何度も押したときに毎回合成し直さないよう、少し待ってからプレビューを更新
+    clearTimeout(visTimer);
+    visTimer = setTimeout(buildComposite, 250);
+  }
+
   function undoRename() {
     const last = state.history.pop();
     if (!last) { toast('元に戻せる操作はありません'); return; }
     for (const c of last.changes.slice().reverse()) {
       const n = state.byId.get(c.id);
-      if (n) setName(n, c.before);
+      if (n) last.kind === 'vis' ? setHidden(n, c.before) : setName(n, c.before);
     }
-    refreshAfterRename();
+    if (last.kind === 'vis') refreshAfterVisibility(); else refreshAfterRename();
     toast(`元に戻しました：${last.label}（${last.changes.length}件）`);
   }
 
@@ -1244,7 +1302,7 @@
     state.compositeIsFallback = false;
     state.zoomCanvas = null;
     try {
-      const d = state.source === 'psd' && agPsd.getCompositeImageData(psd);
+      const d = state.source === 'psd' && !state.visChanges.size && agPsd.getCompositeImageData(psd);
       if (d && d.width && !isUniform(d)) state.composite = scaleToCanvas(imageDataToCanvas(d), PREVIEW_MAX);
     } catch (e) { console.warn('composite', e); }
     if (!state.composite) {
@@ -1485,7 +1543,7 @@
   async function getZoomComposite() {
     if (state.zoomCanvas) return state.zoomCanvas;
     const psd = state.psd;
-    if (!state.compositeIsFallback) {
+    if (!state.compositeIsFallback && !state.visChanges.size) {
       // 原寸の統合画像は大きい（数百MB）ので保持せず、開くたびに作る（1秒程度）
       try { const d = agPsd.getCompositeImageData(psd); if (d) return scaleToCanvas(imageDataToCanvas(d), ZOOM_COMPOSITE_MAX); } catch (e) { console.warn(e); }
     }
@@ -1662,7 +1720,7 @@
     showView('loading');
     await new Promise(r => setTimeout(r, 30));
     const psd = state.psd;
-    const summary = { apply: 0, delete: 0, rename: state.renames.size };
+    const summary = { apply: 0, delete: 0, rename: state.renames.size, vis: state.visChanges.size };
     try {
       for (const [id, op] of state.pending) {
         const n = state.byId.get(id);
@@ -1672,7 +1730,7 @@
       }
       // 統合画像（エクスプローラーのサムネイル等に使われる）を作り直す。
       // 元の統合画像のままだと、マスクを消した部分などが反映されない
-      if (isClip || state.pending.size || !psd.rawCompositeData) {
+      if (isClip || state.pending.size || state.visChanges.size || !psd.rawCompositeData) {
         ui.loadingText.textContent = '統合画像を作成中…';
         psd.canvas = await renderComposite(psd, Infinity);
         delete psd.imageData;
@@ -1688,10 +1746,12 @@
       download(new Blob([out], { type: 'image/vnd.adobe.photoshop' }), name);
       state.pending.clear();
       state.renames.clear();
+      state.visChanges.clear();
       const parts = [];
       if (summary.apply) parts.push(`マスク適用 ${summary.apply}`);
       if (summary.delete) parts.push(`マスク削除 ${summary.delete}`);
       if (summary.rename) parts.push(`名前変更 ${summary.rename}`);
+      if (summary.vis) parts.push(`表示切り替え ${summary.vis}`);
       await loadBuffer(out, name, out.byteLength);
       toast(`保存しました：${name}${parts.length ? '（' + parts.join(' ／ ') + '）' : ''}`);
     } catch (err) {
