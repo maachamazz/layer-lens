@@ -25,7 +25,8 @@
     selected: null,     // 詳細を表示するレイヤー
     multi: new Set(),   // 複数選択（Ctrl/Shift+クリック）
     anchor: null,       // Shift 範囲選択の起点
-    history: [],        // 名前変更の「元に戻す」用
+    history: [],        // 「元に戻す」用の操作履歴
+    future: [],         // 「やり直し」用
     filter: null,       // チェックキー
     search: '',
     collapsed: new Set(),
@@ -163,9 +164,9 @@
     });
   }
 
-  async function loadBuffer(buf, name, size) {
+  async function loadBuffer(buf, name, size, restore) {
     showView('loading');
-    const isClip = /\.clip$/i.test(name);
+    const isClip = /\.clip$/i.test(name) && !restore; // 復元データは常にPSD
     ui.loadingText.textContent = `「${name}」を解析中…`;
     // 描画を挟んでからパース（スピナーを表示させるため）
     await new Promise(resolve => setTimeout(resolve, 30));
@@ -186,7 +187,10 @@
       return;
     }
     state.psd = psd;
-    state.source = isClip ? 'clip' : 'psd';
+    state.source = restore ? restore.source : isClip ? 'clip' : 'psd';
+    state.origKey = restore ? restore.key : `${name}|${size || buf.byteLength}`;
+    state.autosaved = !!restore;
+    hideRestoreBar();
     state.clipNotes = notes;
     state.fileName = name;
     state.fileSize = size || buf.byteLength;
@@ -194,6 +198,7 @@
     state.multi.clear();
     state.anchor = null;
     state.history = [];
+    state.future = [];
     state.filter = null;
     state.search = '';
     ui.search.value = '';
@@ -205,11 +210,21 @@
     idSeq = 0;
     resetPv();
     thumbCache.clear();
+    if (restore) {
+      const at = layersByPath();
+      for (const [path, msgs] of restore.notes || []) { const l = at.get(path); if (l) state.clipNotes.set(l, msgs); }
+      state.edits = Math.max(1, (restore.changes || 1) - (restore.pending || []).length);
+    }
     buildModel();
+    if (restore) {
+      const at = layersByPath();
+      for (const [path, op] of restore.pending || []) { const l = at.get(path); if (l) state.pending.set(idOf(l), op); }
+    }
     showView('dash');
     renderAll();
     buildComposite();
-    toast(`解析完了：${state.nodes.length} 項目`);
+    toast(restore ? `前回の作業を復元しました（変更 ${changeCount()} 件）` : `解析完了：${state.nodes.length} 項目`);
+    if (!restore) checkAutosave();
   }
   // テスト・自動化用
   window.LayerLens = { loadBuffer, state };
@@ -438,6 +453,7 @@
     fg.style.strokeDasharray = `${score} 100`;
     fg.style.stroke = errN ? (score < 60 ? 'var(--err)' : 'var(--warn)') : (warnN ? 'var(--warn)' : 'var(--ok)');
     $('#score-title').textContent = errN ? `要対応 ${errN} 件` : warnN ? '大きな問題はありません' : 'Cubismへの準備OK';
+    renderFixBar();
     $('#score-sub').textContent = errN || warnN ? `注意 ${warnN} 件 ・ 問題のない項目 ${score}%` : 'すべてのチェックを通過しました';
   }
 
@@ -466,7 +482,8 @@
     if (e.key === '/' && !typing) { e.preventDefault(); ui.search.focus(); }
     else if (e.key === 'Escape' && (state.filter || state.search)) { $('#filter-clear').click(); }
     else if (e.key === 'F2' && !typing && state.selected) { e.preventDefault(); startTreeRename(state.byId.get(state.selected)); }
-    else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoRename(); }
+    else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+    else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
     else if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && state.nodes.length) {
       // 表示中のレイヤーをすべて選択
       e.preventDefault();
@@ -561,7 +578,7 @@
     const row = h('div', {
       class: ['row', n.isGroup && 'group', ctx && 'ctx', l.hidden && 'is-hidden', !l.hidden && n.parent && isEffectivelyHidden(n.parent) && 'in-hidden', n.clipBase && 'clipped', n.clipChildren.length && 'clip-base',
         hasMask(l) && 'has-mask', (state.pending.has(n.id) || state.renames.has(n.id) || state.visChanges.has(n.id)) && 'pending', (state.multi.has(n.id) || state.selected === n.id) && 'sel'].filter(Boolean).join(' '),
-      role: 'treeitem', 'data-id': n.id,
+      role: 'treeitem', 'data-id': n.id, draggable: showPath ? null : 'true',
       style: `--d:${showPath ? 0 : n.depth}`,
     });
     if (n.isGroup && !showPath && !state.filter && !state.search) {
@@ -779,6 +796,7 @@
       h('div', { class: 'path', text: pathOf(n) }),
       h('div', { class: 'detail-actions' },
         h('button', { class: 'btn btn-sm', text: '複製', title: 'Ctrl+J', onclick: duplicateLayers }),
+        h('button', { class: 'btn btn-sm', text: 'フォルダにまとめる', title: 'Ctrl+G', onclick: groupSelected }),
         h('button', { class: 'btn btn-sm', text: '消しゴム', title: canErase(n) ? '消しゴムでピクセルを消します' : '8bitの通常レイヤーのみ使えます', disabled: !canErase(n), onclick: () => openEraser(n) }),
         h('button', { class: 'btn btn-sm btn-danger', text: '削除', title: 'Delete', onclick: deleteSelected })));
     if (renamedFrom != null) {
@@ -877,6 +895,7 @@
     ui.pendingCount.classList.toggle('hidden', isClip && !n);
     $('#export-label').textContent = isClip ? 'PSDに変換して保存' : '修正版PSDを保存';
     ui.exportBtn.disabled = !(isClip || n);
+    scheduleAutosave();
   }
 
   /* ================= 名前の変更 ================= */
@@ -905,8 +924,7 @@
       setName(n, name);
     }
     if (done.length) {
-      state.history.push({ label, changes: done });
-      if (state.history.length > 100) state.history.shift();
+      pushHistory({ kind: 'name', label, changes: done });
     }
     refreshAfterRename();
     return done.length;
@@ -930,8 +948,7 @@
       setHidden(n, hidden);
     }
     if (done.length) {
-      state.history.push({ kind: 'vis', label, changes: done });
-      if (state.history.length > 100) state.history.shift();
+      pushHistory({ kind: 'vis', label, changes: done });
       refreshAfterVisibility();
     }
     return done.length;
@@ -947,7 +964,7 @@
     const siblings = n.parent ? n.parent.children : state.roots;
     const others = siblings.filter(s => s !== n);
     const last = state.history[state.history.length - 1];
-    if (last && last.kind === 'vis' && last.soloId === n.id) { undoRename(); return; }
+    if (last && last.kind === 'vis' && last.soloId === n.id) { undo(); return; }
     const count = applyVisibility([{ n, hidden: false }, ...others.map(s => ({ n: s, hidden: true }))], `「${n.name || '(名称未設定)'}」だけ表示`);
     if (count) state.history[state.history.length - 1].soloId = n.id;
   }
@@ -984,11 +1001,27 @@
     return sel.filter(n => { for (let p = n.parent; p; p = p.parent) if (set.has(p.id)) return false; return true; });
   }
   // 編集を記録して画面を作り直す
-  function commitEdit(label, undo) {
-    state.history.push({ kind: 'fn', label, undo });
-    if (state.history.length > 100) state.history.shift();
+  function commitEdit(label, undoFn, redoFn) {
+    pushHistory({ kind: 'fn', label, undo: undoFn, redo: redoFn });
     state.edits++;
     afterStructure();
+  }
+  // 階層（各フォルダの children 配列）を丸ごと写し取って、元に戻す／やり直しに使う
+  function treeArrays() {
+    const out = [];
+    const walk = a => { out.push(a); for (const l of a) if (l.children) walk(l.children); };
+    walk(state.psd.children || (state.psd.children = []));
+    return out;
+  }
+  const snapTree = () => new Map(treeArrays().map(a => [a, a.slice()]));
+  const restoreTree = snap => { for (const [a, c] of snap) a.splice(0, a.length, ...c); };
+  // mutate() で階層を変更し、記録する（false を返したら取り消し扱い）
+  function structEdit(label, mutate) {
+    const before = snapTree();
+    if (mutate() === false) { restoreTree(before); return false; }
+    const after = snapTree();
+    commitEdit(label, () => restoreTree(before), () => restoreTree(after));
+    return true;
   }
   let structTimer = 0;
   function afterStructure() {
@@ -1004,7 +1037,6 @@
     const arr = target ? siblingsOf(target) : state.psd.children || (state.psd.children = []);
     const idx = target ? arr.indexOf(target.layer) + 1 : arr.length;
     arr.splice(idx, 0, ...layers);
-    return () => { for (const l of layers) { const i = arr.indexOf(l); if (i >= 0) arr.splice(i, 1); } };
   }
   function selectLayers(layers) {
     state.multi.clear();
@@ -1015,28 +1047,30 @@
   function duplicateLayers() {
     const targets = topSelected();
     if (!targets.length) { toast('複製するレイヤーを選択してください'); return; }
-    const undos = [], made = [];
-    for (const n of targets) {
-      const c = cloneLayer(n.layer);
-      c.name = (n.name || 'レイヤー') + ' のコピー';
-      undos.push(insertAbove(n, [c]));
-      made.push(c);
-    }
-    selectLayers(made);
-    commitEdit(`複製（${made.length}件）`, () => undos.forEach(u => u()));
+    const made = [];
+    selectLayers([]);
+    structEdit(`複製（${targets.length}件）`, () => {
+      for (const n of targets) {
+        const c = cloneLayer(n.layer);
+        c.name = (n.name || 'レイヤー') + ' のコピー';
+        insertAbove(n, [c]);
+        made.push(c);
+      }
+      selectLayers(made);
+    });
     toast(`${made.length} 件を複製しました`);
   }
 
   function deleteNodes(nodes, label) {
     if (!nodes.length) return 0;
-    // 後で同じ位置に戻せるよう、配列と位置を覚えておく
-    const removed = nodes.map(n => ({ arr: siblingsOf(n), layer: n.layer }))
-      .map(r => ({ ...r, idx: r.arr.indexOf(r.layer) })).filter(r => r.idx >= 0);
-    for (const r of removed) r.arr.splice(r.arr.indexOf(r.layer), 1);
-    commitEdit(label, () => {
-      for (const r of removed.slice().sort((a, b) => a.idx - b.idx)) r.arr.splice(Math.min(r.idx, r.arr.length), 0, r.layer);
+    let count = 0;
+    structEdit(label, () => {
+      for (const n of nodes) {
+        const arr = siblingsOf(n), i = arr.indexOf(n.layer);
+        if (i >= 0) { arr.splice(i, 1); count++; }
+      }
     });
-    return removed.length;
+    return count;
   }
   function deleteSelected() {
     const targets = topSelected();
@@ -1070,9 +1104,7 @@
     if (cb.psd !== state.psd && !sameFormat(cb.psd, state.psd)) { toast('色モード／ビット数が違うファイルには貼り付けられません', 'error'); return true; }
     const target = state.byId.get(state.selected) || null;
     const layers = cb.layers.slice().reverse().map(cloneLayer); // children は下→上の順
-    const undo = insertAbove(target, layers);
-    selectLayers(layers);
-    commitEdit(`貼り付け（${layers.length}件）`, undo);
+    structEdit(`貼り付け（${layers.length}件）`, () => { insertAbove(target, layers); selectLayers(layers); });
     toast(`${layers.length} 件を貼り付けました`);
     return true;
   }
@@ -1087,9 +1119,8 @@
     const left = Math.round((state.psd.width - bmp.width) / 2), top = Math.round((state.psd.height - bmp.height) / 2);
     const layer = { name: '貼り付け画像', left, top, right: left + bmp.width, bottom: top + bmp.height,
       blendMode: 'normal', opacity: 1, imageData: ctx.getImageData(0, 0, bmp.width, bmp.height) };
-    const undo = insertAbove(state.byId.get(state.selected) || null, [layer]);
-    selectLayers([layer]);
-    commitEdit('画像の貼り付け', undo);
+    const target = state.byId.get(state.selected) || null;
+    structEdit('画像の貼り付け', () => { insertAbove(target, [layer]); selectLayers([layer]); });
     toast(`画像を新しいレイヤーとして貼り付けました（${bmp.width}×${bmp.height}）`);
   }
   const canEditTree = () => !ui.dash.classList.contains('hidden') && viewer.el.classList.contains('hidden')
@@ -1119,6 +1150,97 @@
     else if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); duplicateLayers(); }
   });
 
+  /* ================= ドラッグで並べ替え／フォルダにまとめる ================= */
+  let dragNodes = null;
+  const dropMarks = ['drop-above', 'drop-below', 'drop-into'];
+  const clearDrop = () => $$('.row.drop-above, .row.drop-below, .row.drop-into', ui.tree).forEach(r => r.classList.remove(...dropMarks));
+  const isInside = (n, list) => list.some(d => { for (let p = n; p; p = p.parent) if (p === d) return true; return false; });
+  function dropZone(e, row, n) {
+    const r = row.getBoundingClientRect();
+    const y = (e.clientY - r.top) / r.height;
+    if (n.isGroup) return y < 0.28 ? 'above' : y > 0.72 ? (state.collapsed.has(n.id) || !n.children.length ? 'below' : 'into') : 'into';
+    return y < 0.5 ? 'above' : 'below';
+  }
+  ui.tree.addEventListener('dragstart', e => {
+    const row = e.target.closest && e.target.closest('.row');
+    if (!row || state.filter || state.search) { e.preventDefault(); return; }
+    const id = +row.dataset.id;
+    if (!state.multi.has(id)) select(id);
+    dragNodes = topSelected();
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragNodes.map(n => n.name).join('\n'));
+    requestAnimationFrame(() => dragNodes && dragNodes.forEach(n => { const r = ui.tree.querySelector(`.row[data-id="${n.id}"]`); if (r) r.classList.add('drag-src'); }));
+  });
+  ui.tree.addEventListener('dragover', e => {
+    if (!dragNodes) return;
+    const row = e.target.closest('.row');
+    clearDrop();
+    e.stopPropagation(); // ファイル用のドロップ処理に渡さない（置けない場所では「禁止」カーソルにする）
+    if (!row) return;
+    const n = state.byId.get(+row.dataset.id);
+    if (!n || isInside(n, dragNodes)) return; // 自分自身や自分の中には入れられない
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    row.classList.add('drop-' + dropZone(e, row, n));
+  });
+  ui.tree.addEventListener('dragleave', e => { if (!ui.tree.contains(e.relatedTarget)) clearDrop(); });
+  ui.tree.addEventListener('drop', e => {
+    if (!dragNodes) return;
+    e.preventDefault();
+    const row = e.target.closest('.row');
+    clearDrop();
+    const n = row && state.byId.get(+row.dataset.id);
+    if (n && !isInside(n, dragNodes)) moveNodes(dragNodes, n, dropZone(e, row, n));
+    dragNodes = null;
+  });
+  ui.tree.addEventListener('dragend', () => { dragNodes = null; clearDrop(); $$('.drag-src', ui.tree).forEach(r => r.classList.remove('drag-src')); });
+
+  // nodes（上から順）を target の上／下／中（一番上）へ移動
+  function moveNodes(nodes, target, zone) {
+    const layers = nodes.map(n => n.layer);
+    const ok = structEdit(`移動（${nodes.length}件）`, () => {
+      for (const n of nodes) { const arr = siblingsOf(n); arr.splice(arr.indexOf(n.layer), 1); }
+      let arr, idx;
+      if (zone === 'into') { arr = target.layer.children; idx = arr.length; }
+      else { arr = siblingsOf(target); const i = arr.indexOf(target.layer); idx = zone === 'above' ? i + 1 : i; }
+      arr.splice(idx, 0, ...layers.slice().reverse()); // children は下→上の順
+      if (zone === 'into') state.collapsed.delete(target.id);
+    });
+    if (ok) toast(`${nodes.length} 件を${zone === 'into' ? `「${target.name}」の中へ` : ''}移動しました`);
+  }
+
+  function groupSelected() {
+    const targets = topSelected();
+    if (!targets.length) { toast('まとめるレイヤーを選択してください'); return; }
+    const group = { name: 'フォルダー', children: [], opened: true, blendMode: 'pass through', opacity: 1 };
+    structEdit(`フォルダにまとめる（${targets.length}件）`, () => {
+      insertAbove(targets[0], [group]);
+      for (const n of targets) { const arr = siblingsOf(n); arr.splice(arr.indexOf(n.layer), 1); }
+      group.children = targets.map(n => n.layer).reverse();
+      selectLayers([group]);
+    });
+    const g = state.byId.get(idOf(group));
+    if (g) setTimeout(() => startTreeRename(g), 0); // そのまま名前を入力できるように
+  }
+  function ungroupSelected() {
+    const groups = topSelected().filter(n => n.isGroup);
+    if (!groups.length) { toast('解除するフォルダを選択してください'); return; }
+    const freed = [];
+    structEdit(`フォルダを解除（${groups.length}件）`, () => {
+      for (const n of groups) {
+        const arr = siblingsOf(n), i = arr.indexOf(n.layer);
+        arr.splice(i, 1, ...n.layer.children);
+        freed.push(...n.layer.children);
+      }
+      selectLayers(freed);
+    });
+  }
+  document.addEventListener('keydown', e => {
+    if (!canEditTree() || !state.psd || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'g') return;
+    e.preventDefault();
+    e.shiftKey ? ungroupSelected() : groupSelected();
+  });
+
   /* 右クリックメニュー */
   const ctxMenu = h('div', { class: 'ctx-menu hidden', role: 'menu' });
   document.body.append(ctxMenu);
@@ -1129,6 +1251,8 @@
       [n.layer.hidden ? '表示する' : '非表示にする', '', () => toggleVisibility(n)],
       null,
       ['複製', 'Ctrl+J', duplicateLayers],
+      ['フォルダにまとめる', 'Ctrl+G', groupSelected],
+      ['フォルダを解除', 'Ctrl+Shift+G', ungroupSelected, !n.isGroup],
       ['コピー', 'Ctrl+C', () => copyLayers(false)],
       ['切り取り', 'Ctrl+X', () => copyLayers(true)],
       ['貼り付け', 'Ctrl+V', pasteLayers, !state.clipboard],
@@ -1161,29 +1285,95 @@
   window.addEventListener('blur', hideCtx);
   document.addEventListener('scroll', hideCtx, true);
 
-  function undoRename() {
-    const last = state.history.pop();
-    if (!last) { toast('元に戻せる操作はありません'); return; }
-    if (last.kind === 'fn') {
-      last.undo();
-      state.edits = Math.max(0, state.edits - 1);
+  /* ================= 元に戻す／やり直し ================= */
+  function pushHistory(entry) {
+    state.history.push(entry);
+    if (state.history.length > 100) state.history.shift();
+    state.future = [];
+    renderHistory();
+  }
+  // dir: 'undo' | 'redo'
+  function stepHistory(entry, dir) {
+    if (entry.kind === 'fn') {
+      entry[dir]();
+      state.edits = Math.max(0, state.edits + (dir === 'undo' ? -1 : 1));
       afterStructure();
-      toast(`元に戻しました：${last.label}`);
       return;
     }
-    for (const c of last.changes.slice().reverse()) {
+    const list = dir === 'undo' ? entry.changes.slice().reverse() : entry.changes;
+    for (const c of list) {
       const n = state.byId.get(c.id);
-      if (n) last.kind === 'vis' ? setHidden(n, c.before) : setName(n, c.before);
+      const v = dir === 'undo' ? c.before : c.after;
+      if (n) entry.kind === 'vis' ? setHidden(n, v) : setName(n, v);
     }
-    if (last.kind === 'vis') refreshAfterVisibility(); else refreshAfterRename();
-    toast(`元に戻しました：${last.label}（${last.changes.length}件）`);
+    if (entry.kind === 'vis') refreshAfterVisibility(); else refreshAfterRename();
   }
+  function undo(quiet) {
+    const last = state.history.pop();
+    if (!last) { if (!quiet) toast('元に戻せる操作はありません'); return false; }
+    stepHistory(last, 'undo');
+    state.future.push(last);
+    renderHistory();
+    if (!quiet) toast(`元に戻しました：${last.label}`);
+    return true;
+  }
+  function redo(quiet) {
+    const next = state.future.pop();
+    if (!next) { if (!quiet) toast('やり直せる操作はありません'); return false; }
+    stepHistory(next, 'redo');
+    state.history.push(next);
+    renderHistory();
+    if (!quiet) toast(`やり直しました：${next.label}`);
+    return true;
+  }
+  const undoRename = undo;
+  // 履歴の一覧（クリックした時点まで戻す／進める）
+  const historyPop = $('#history-pop');
+  function renderHistory() {
+    const btn = $('#history-btn');
+    if (btn) btn.disabled = !state.history.length && !state.future.length;
+    $('#nm-undo').disabled = !state.history.length;
+    $('#nm-undo').textContent = state.history.length ? `元に戻す：${state.history[state.history.length - 1].label}` : '元に戻す';
+    if (!historyPop || historyPop.classList.contains('hidden')) return;
+    historyPop.innerHTML = '';
+    const goTo = k => {
+      while (state.history.length > k && undo(true));
+      while (state.history.length < k && redo(true));
+      toast(k ? `「${state.history[k - 1].label}」の後まで戻しました` : '最初の状態に戻しました');
+    };
+    const items = [{ label: '開いたときの状態', k: 0 }, ...state.history.map((e, i) => ({ label: e.label, k: i + 1 })),
+      ...state.future.slice().reverse().map((e, i) => ({ label: e.label, k: state.history.length + i + 1, future: true }))];
+    historyPop.append(h('div', { class: 'hist-head' }, h('span', { text: '操作履歴' }),
+      h('span', { class: 'muted small', text: 'クリックでその時点に戻す' })));
+    const list = h('div', { class: 'hist-list' });
+    for (const it of items) {
+      const cur = it.k === state.history.length;
+      list.append(h('button', { class: 'hist-item' + (cur ? ' current' : '') + (it.future ? ' future' : ''), type: 'button',
+        onclick: () => goTo(it.k) }, h('span', { class: 'hist-dot' }), h('span', { text: it.label })));
+    }
+    historyPop.append(list,
+      h('div', { class: 'hist-foot' },
+        h('button', { class: 'btn btn-sm', text: '↶ 元に戻す', disabled: !state.history.length, onclick: () => undo() }),
+        h('button', { class: 'btn btn-sm', text: '↷ やり直し', disabled: !state.future.length, onclick: () => redo() })));
+    const cur = $('.hist-item.current', historyPop);
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+  $('#history-btn').addEventListener('click', e => {
+    e.stopPropagation();
+    historyPop.classList.toggle('hidden');
+    renderHistory();
+  });
+  document.addEventListener('pointerdown', e => {
+    if (!historyPop.classList.contains('hidden') && !historyPop.contains(e.target) && !e.target.closest('#history-btn')) historyPop.classList.add('hidden');
+  });
 
   // target（名前の表示要素）を入力欄に置き換えて編集する
   function startRename(n, target) {
     target = target || $('.detail-title', ui.detail);
     if (!n || !target) return;
     const inTree = target.classList.contains('name');
+    const row = target.closest('.row');
+    if (row) row.draggable = false; // 入力中は文字を選択できるように
     const input = h('input', { class: inTree ? 'tree-rename' : 'rename-input', type: 'text', 'aria-label': 'レイヤー名', spellcheck: 'false' });
     input.value = n.name;
     let finished = false;
@@ -1322,8 +1512,7 @@
   function renderNamer() {
     const sel = selectedNodes();
     $('#nm-count').textContent = sel.length ? `${sel.length} 件選択中` : '未選択';
-    $('#nm-undo').disabled = !state.history.length;
-    $('#nm-undo').textContent = state.history.length ? `元に戻す：${state.history[state.history.length - 1].label}` : '元に戻す';
+    renderHistory();
   }
 
   $('#nm-auto').addEventListener('click', nmAutoNumber);
@@ -1331,7 +1520,7 @@
   $('#nm-space').addEventListener('click', nmCollapseSpaces);
   $('#nm-dedupe').addEventListener('click', nmDedupe);
   $('#nm-replace').addEventListener('click', nmReplace);
-  $('#nm-undo').addEventListener('click', undoRename);
+  $('#nm-undo').addEventListener('click', () => undo());
 
 
   /* ================= 単語帳 ================= */
@@ -1701,7 +1890,7 @@
       ? '※CLIPファイルのため、各レイヤーから合成して表示しています（レイヤー効果は省略）。'
       : '※PSDの統合画像が空（単色）のため、各レイヤーから合成して表示しています（レイヤー効果は省略）。');
     if (n && n.isGroup) notes.push('フォルダ内のレイヤー範囲を枠で表示しています。');
-    notes.push('ホイールで拡大縮小・ドラッグで移動・クリックで大きく表示');
+    notes.push('クリックでその場所のレイヤーを選択 ／ ホイールで拡大 ／ ダブルクリックで大きく表示');
     ui.previewNote.textContent = notes.join(' ');
   }
 
@@ -1780,14 +1969,7 @@
     cv.height = src ? src.height : 1;
     if (src) cv.getContext('2d').drawImage(src, 0, 0);
     viewer.scale = scale; viewer.offX = offX; viewer.offY = offY;
-    // 選択中レイヤーの範囲
-    const n = state.byId.get(state.selected);
-    const b = n && state.previewMode === 'all' && boundsOf(n);
-    viewer.sel.classList.toggle('hidden', !b);
-    if (b) Object.assign(viewer.sel.style, {
-      left: (b.left - offX) * scale + 'px', top: (b.top - offY) * scale + 'px',
-      width: (b.right - b.left) * scale + 'px', height: (b.bottom - b.top) * scale + 'px',
-    });
+    updateViewerSel();
     if (fit) fitViewer();
     else { viewer.z *= prevScale / scale; applyViewer(); } // 見た目の大きさを保ったまま解像度だけ差し替え
   }
@@ -1873,9 +2055,13 @@
   pvWrap.addEventListener('pointercancel', pvEnd);
   pvWrap.addEventListener('click', e => {
     if (e.target === pvBadge) { resetPv(); return; }
+    if (e.target.closest('#pv-expand')) { openViewer(); return; }
     if (pv.moved) { pv.moved = false; return; }
-    openViewer();
+    if (!state.psd) return;
+    const r = ui.preview.getBoundingClientRect();
+    pickAt((e.clientX - r.left) / r.width * state.psd.width, (e.clientY - r.top) / r.height * state.psd.height);
   });
+  pvWrap.addEventListener('dblclick', e => { if (!e.target.closest('#pv-expand') && e.target !== pvBadge) openViewer(); });
   window.addEventListener('resize', () => { if (pv.z > 1) { clampPv(); applyPv(); } });
   viewer.stage.addEventListener('wheel', e => {
     e.preventDefault();
@@ -1886,7 +2072,7 @@
   let drag = null;
   viewer.stage.addEventListener('pointerdown', e => {
     if (eraser && e.button === 0 && !spaceDown) { startStroke(e); return; }
-    drag = { x: e.clientX, y: e.clientY, tx: viewer.tx, ty: viewer.ty };
+    drag = { x: e.clientX, y: e.clientY, tx: viewer.tx, ty: viewer.ty, x0: e.clientX, y0: e.clientY };
     viewer.stage.setPointerCapture(e.pointerId);
     viewer.stage.classList.add('grabbing');
   });
@@ -1897,7 +2083,16 @@
     viewer.ty = drag.ty + e.clientY - drag.y;
     applyViewer();
   });
-  const endDrag = () => { drag = null; viewer.stage.classList.remove('grabbing'); if (eraser) eraser.stroking = false; };
+  const endDrag = e => {
+    // 動かさずに離したら、その場所のレイヤーを選択
+    if (drag && !eraser && e && e.type === 'pointerup' && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 4 && state.psd) {
+      const r = viewer.canvas.getBoundingClientRect();
+      const n = pickAt(viewer.offX + (e.clientX - r.left) / r.width * viewer.canvas.width / viewer.scale,
+        viewer.offY + (e.clientY - r.top) / r.height * viewer.canvas.height / viewer.scale);
+      if (n) updateViewerSel();
+    }
+    drag = null; viewer.stage.classList.remove('grabbing'); if (eraser) eraser.stroking = false;
+  };
   viewer.stage.addEventListener('pointerup', endDrag);
   viewer.stage.addEventListener('pointercancel', endDrag);
   viewer.stage.addEventListener('dblclick', e => {
@@ -2031,16 +2226,22 @@
     delete l.realMask; // 2つ目のマスク（ベクトル由来）は rawData なしでは保持できないため外す
     l.imageData = img;
     delete l.rawData;
+    const maskAfter = l.mask && l.mask.imageData;
     thumbCache.delete(n.id); thumbCache.delete(n.id + 'm');
     closeEraser();
     closeViewer();
+    const redoErase = () => {
+      l.imageData = img; delete l.rawData; delete l.realMask;
+      if (l.mask && maskAfter) l.mask.imageData = maskAfter;
+      thumbCache.delete(n.id); thumbCache.delete(n.id + 'm');
+    };
     commitEdit(`消しゴム「${n.name || '(名称未設定)'}」`, () => {
       if (prev.rawData) l.rawData = prev.rawData; else delete l.rawData;
       if (prev.imageData) l.imageData = prev.imageData; else delete l.imageData;
       if (l.mask) { if (prev.maskImg) l.mask.imageData = prev.maskImg; else delete l.mask.imageData; }
       if (realMask) l.realMask = realMask;
       thumbCache.delete(n.id); thumbCache.delete(n.id + 'm');
-    });
+    }, redoErase);
     toast('消しゴムの変更を反映しました（Ctrl+Z で元に戻せます）');
   }
   erSize.addEventListener('input', updateEraserUi);
@@ -2059,11 +2260,320 @@
   }, true);
   document.addEventListener('keyup', e => { if (e.key === ' ') { spaceDown = false; viewer.stage.classList.remove('pan'); } });
 
+
+  /* ================= 拡大画面の選択枠 ================= */
+  function updateViewerSel() {
+    const n = state.byId.get(state.selected);
+    const b = n && state.previewMode === 'all' && !eraser && boundsOf(n);
+    viewer.sel.classList.toggle('hidden', !b);
+    if (b) Object.assign(viewer.sel.style, {
+      left: (b.left - viewer.offX) * viewer.scale + 'px', top: (b.top - viewer.offY) * viewer.scale + 'px',
+      width: (b.right - b.left) * viewer.scale + 'px', height: (b.bottom - b.top) * viewer.scale + 'px',
+    });
+    if (!viewer.el.classList.contains('hidden') && n && !eraser && state.previewMode === 'all') $('#viewer-status').textContent = `選択中：${n.name || '(名称未設定)'}`;
+  }
+
+  /* ================= クリックした場所のレイヤーを選ぶ ================= */
+  const pickCache = new Map(); // layer -> { src, img }
+  function pixelsForPick(l) {
+    const src = l.imageData || l.rawData;
+    const c = pickCache.get(l);
+    if (c && c.src === src) return c.img;
+    const img = layerPixels(l);
+    pickCache.set(l, { src, img });
+    if (pickCache.size > 60) pickCache.delete(pickCache.keys().next().value);
+    return img;
+  }
+  function alphaAt(l, x, y) {
+    if (x < (l.left || 0) || y < (l.top || 0) || x >= (l.right || 0) || y >= (l.bottom || 0)) return 0;
+    const d = pixelsForPick(l);
+    if (!d || !d.width) return 0;
+    let a = d.data[((y - (l.top || 0)) * d.width + (x - (l.left || 0))) * 4 + 3] / 255;
+    if (d.data instanceof Uint16Array) a = a * 255 / 65535;
+    const m = l.mask;
+    if (m && !m.disabled) {
+      const md = maskPixels(l);
+      const mw = (m.right || 0) - (m.left || 0), mx = x - (m.left || 0), my = y - (m.top || 0);
+      const v = md && mx >= 0 && my >= 0 && mx < mw && my < (m.bottom || 0) - (m.top || 0) ? md.data[(my * mw + mx) * 4] / 255 : (m.defaultColor ?? 255) / 255;
+      a *= v;
+    }
+    return a * (l.opacity ?? 1);
+  }
+  function pickAt(x, y) {
+    x = Math.floor(x); y = Math.floor(y);
+    if (x < 0 || y < 0 || x >= state.psd.width || y >= state.psd.height) return null;
+    for (const n of state.nodes) { // 上のレイヤーから順に
+      if (n.isGroup || n.type === 'adjust' || isEffectivelyHidden(n)) continue;
+      let a = alphaAt(n.layer, x, y);
+      if (a > 0.1 && n.clipBase) a *= alphaAt(n.clipBase.layer, x, y) > 0.05 ? 1 : 0; // クリッピングは土台の範囲だけ
+      if (a > 0.1) { revealAndSelect(n); return n; }
+    }
+    toast('その場所に表示中のレイヤーはありません');
+    return null;
+  }
+
+  /* ================= 問題のあるレイヤーを順番に回る ================= */
+  const fix = { active: false };
+  const fixList = () => state.nodes.filter(n => [...n.issues].some(k => CHECK[k].level !== 'info'));
+  function fixGo(dir) {
+    const list = fixList();
+    if (!list.length) { renderFixBar(); toast('直すところはありません 🎉'); return; }
+    const order = state.nodes;
+    const curIdx = state.selected ? order.findIndex(n => n.id === state.selected) : -1;
+    let next;
+    if (dir > 0) next = list.find(n => order.indexOf(n) > curIdx) || list[0];
+    else next = [...list].reverse().find(n => order.indexOf(n) < curIdx) || list[list.length - 1];
+    revealAndSelect(next);
+    renderFixBar();
+  }
+  function renderFixBar() {
+    const bar = $('#fix-bar');
+    if (!bar) return;
+    bar.classList.toggle('hidden', !fix.active);
+    if (!fix.active || !state.psd) return;
+    const list = fixList();
+    const n = state.byId.get(state.selected);
+    const i = n ? list.indexOf(n) : -1;
+    const issues = n ? [...n.issues].filter(k => CHECK[k].level !== 'info').map(k => CHECK[k].label) : [];
+    bar.innerHTML = '';
+    bar.append(
+      h('span', { class: 'fix-count', text: list.length ? `${i >= 0 ? i + 1 : '–'} / ${list.length}` : '0 件' }),
+      h('span', { class: 'fix-text' },
+        list.length ? (n && i >= 0 ? h('b', { text: n.name || '(名称未設定)' }) : '次へ で問題のあるレイヤーへ移動します')
+          : h('b', { text: '直すところはありません 🎉' }),
+        issues.length && i >= 0 ? h('span', { class: 'fix-issues', text: issues.join('・') }) : null,
+        n && i < 0 && list.length ? h('span', { class: 'fix-ok', text: '✓ このレイヤーは問題なし' }) : null),
+      h('button', { class: 'btn btn-sm', text: '◀ 前', title: 'Shift+N', disabled: !list.length, onclick: () => fixGo(-1) }),
+      h('button', { class: 'btn btn-sm btn-primary', text: '次へ ▶', title: 'N', disabled: !list.length, onclick: () => fixGo(1) }),
+      h('button', { class: 'btn btn-sm btn-ghost', text: '終了', onclick: () => { fix.active = false; renderFixBar(); } }));
+  }
+  $('#fix-start').addEventListener('click', () => {
+    fix.active = true;
+    if (state.filter || state.search) { state.filter = null; state.search = ''; ui.search.value = ''; renderChecks(); renderTree(); }
+    switchTab('tree');
+    fixGo(1);
+  });
+  document.addEventListener('keydown', e => {
+    if (!fix.active || e.ctrlKey || e.metaKey || e.altKey || e.key.toLowerCase() !== 'n' || !canEditTree()) return;
+    e.preventDefault();
+    fixGo(e.shiftKey ? -1 : 1);
+  });
+
+  /* ================= 自動保存と復元（IndexedDB） ================= */
+  const idb = (() => {
+    let dbp = null;
+    const open = () => dbp || (dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('layer-lens', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('autosave');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    }));
+    const run = async (mode, fn) => {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction('autosave', mode);
+        const req = fn(t.objectStore('autosave'));
+        t.oncomplete = () => res(req && req.result);
+        t.onerror = () => rej(t.error);
+        t.onabort = () => rej(t.error);
+      });
+    };
+    return { get: k => run('readonly', st => st.get(k)), put: (k, v) => run('readwrite', st => st.put(v, k)), del: k => run('readwrite', st => st.delete(k)) };
+  })();
+  const AUTOSAVE_MAX = 400 * 1024 * 1024; // これより大きいファイルは自動保存しない（書き出しに時間がかかるため）
+  let autosaveTimer = 0, autosaveBusy = false;
+  // パス = ルートからの children の位置（例 "3/0/5"）
+  function layerPaths() {
+    const map = new Map();
+    const walk = (arr, pre) => arr.forEach((l, i) => { const p = pre + i; map.set(l, p); if (l.children) walk(l.children, p + '/'); });
+    walk(state.psd.children || [], '');
+    return map;
+  }
+  function layersByPath() { return new Map([...layerPaths()].map(([l, p]) => [p, l])); }
+  function scheduleAutosave() {
+    clearTimeout(autosaveTimer);
+    if (!state.psd) return;
+    if (!changeCount()) {
+      if (state.autosaved) clearAutosave();
+      return;
+    }
+    hideRestoreBar();
+    autosaveTimer = setTimeout(doAutosave, 2500);
+  }
+  async function doAutosave() {
+    if (autosaveBusy || !state.psd || !changeCount()) return;
+    if (state.fileSize > AUTOSAVE_MAX) { $('#autosave-note').textContent = '※大きいファイルのため自動保存は無効'; return; }
+    if (!viewer.el.classList.contains('hidden') && eraser) { autosaveTimer = setTimeout(doAutosave, 3000); return; }
+    autosaveBusy = true;
+    try {
+      const psd = state.psd;
+      const paths = layerPaths();
+      const pending = [...state.pending].filter(([id]) => state.byId.has(id)).map(([id, op]) => [paths.get(state.byId.get(id).layer), op]);
+      const notes = [...state.clipNotes].map(([l, m]) => [paths.get(l), m]).filter(x => x[0] != null);
+      const buf = agPsd.writePsd(psd, { generateThumbnail: false });
+      if (psd !== state.psd) return; // 書き出し中に別のファイルが開かれた
+      await idb.put('current', {
+        key: state.origKey, name: state.fileName, origSize: state.fileSize, source: state.source,
+        savedAt: Date.now(), changes: changeCount(), pending, notes, buf,
+      });
+      state.autosaved = true;
+      const t = new Date();
+      $('#autosave-note').textContent = `✓ 自動保存 ${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')}`;
+    } catch (e) {
+      console.warn('autosave', e);
+      $('#autosave-note').textContent = '※自動保存できませんでした（ブラウザの容量不足の可能性）';
+    } finally { autosaveBusy = false; }
+  }
+  function clearAutosave() {
+    clearTimeout(autosaveTimer);
+    state.autosaved = false;
+    $('#autosave-note').textContent = '';
+    idb.del('current').catch(() => {});
+  }
+  function hideRestoreBar() { $('#restore-bar').classList.add('hidden'); }
+  let restoreRec = null;
+  async function checkAutosave() {
+    $('#autosave-note').textContent = '';
+    try {
+      const rec = await idb.get('current');
+      if (!rec || rec.key !== state.origKey || changeCount()) return;
+      restoreRec = rec;
+      const d = new Date(rec.savedAt);
+      $('#restore-text').textContent = `このファイルの前回の作業が残っています（${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}・変更 ${rec.changes} 件）`;
+      $('#restore-bar').classList.remove('hidden');
+    } catch (e) { console.warn('autosave read', e); }
+  }
+  $('#restore-yes').addEventListener('click', () => {
+    const rec = restoreRec;
+    hideRestoreBar();
+    if (!rec) return;
+    ui.loadingText.textContent = '前回の作業を復元中…';
+    loadBuffer(rec.buf, rec.name, rec.origSize, rec).catch(err => { console.error(err); toast('復元できませんでした', 'error'); showView('dash'); });
+  });
+  $('#restore-no').addEventListener('click', () => {
+    if (!confirm('前回の作業を破棄しますか？（元に戻せません）')) return;
+    hideRestoreBar();
+    restoreRec = null;
+    clearAutosave();
+  });
+
+  /* ================= 前のバージョンとの比較 ================= */
+  // 階層を「親のパス + 名前 + 何個目か」のキーで平らにする
+  function flattenForCompare(children) {
+    const out = [];
+    // pkey は同名フォルダを区別するため「何個目か」まで含めた親のキー
+    const walk = (arr, pkey, ppath) => {
+      const seen = new Map();
+      for (const l of arr.slice().reverse()) { // 上から順
+        const name = l.name || '';
+        const occ = (seen.get(name) || 0) + 1;
+        seen.set(name, occ);
+        const key = pkey + '\u0001' + name + '\u0000' + occ;
+        const path = ppath ? ppath + ' / ' + name : name;
+        out.push({ key, pkey, name, parent: ppath, path, layer: l, isGroup: !!l.children, hidden: !!l.hidden,
+          b: l.children ? null : [l.left || 0, l.top || 0, l.right || 0, l.bottom || 0], count: l.children ? l.children.length : 0 });
+        if (l.children) walk(l.children, key, path);
+      }
+    };
+    walk(children || [], '', '');
+    return out;
+  }
+  const sameBounds = (a, b) => a && b && a.every((v, i) => v === b[i]) && a[2] > a[0];
+  function compareTrees(oldList, newList) {
+    const res = { added: [], removed: [], renamed: [], moved: [], resized: [], visibility: [] };
+    const oldByKey = new Map(oldList.map(o => [o.key, o]));
+    const newKeys = new Set(newList.map(e => e.key));
+    const used = new Set();
+    const alias = new Map(); // 新しい側のキー -> 対応する古い側のキー（名前変更・移動したフォルダの中身を正しく対応させる）
+    const tail = e => e.key.slice(e.pkey.length);
+    // 名前変更・移動の候補にするのは「新しい側に同じキーが無い」古いレイヤーだけ
+    const free = o => !used.has(o) && !newKeys.has(o.key);
+    const similar = (o, e) => o.isGroup === e.isGroup && (e.isGroup ? o.count === e.count && o.count > 0 : sameBounds(o.b, e.b));
+    for (const e of newList) { // 上から順（親が先）
+      const opk = alias.get(e.pkey) ?? e.pkey;
+      let o = oldByKey.get(opk + tail(e));
+      if (o && !used.has(o)) {
+        if (!e.isGroup && !sameBounds(o.b, e.b) && (o.b[2] > o.b[0] || e.b[2] > e.b[0])) res.resized.push({ o, e });
+        if (o.hidden !== e.hidden) res.visibility.push({ o, e });
+      } else if ((o = oldList.find(x => free(x) && x.pkey === opk && similar(x, e)))) {
+        res.renamed.push({ o, e });
+      } else if ((o = oldList.find(x => free(x) && x.name === e.name && e.name !== '' && similar(x, e)))) {
+        res.moved.push({ o, e });
+      } else { res.added.push(e); continue; }
+      used.add(o);
+      if (o.key !== e.key) alias.set(e.key, o.key);
+    }
+    res.removed = oldList.filter(o => !used.has(o));
+    return res;
+  }
+  let compareData = null; // { name, list }
+  async function loadCompareFile(file) {
+    const box = $('#compare-result');
+    box.innerHTML = '';
+    box.append(h('p', { class: 'muted small', text: `「${file.name}」を読み込み中…` }));
+    try {
+      const buf = await file.arrayBuffer();
+      let psd;
+      if (/\.clip$/i.test(file.name)) {
+        psd = (await ClipReader.read(buf, (d, t) => { box.firstChild.textContent = `CLIPファイルを読み込み中… ${d} / ${t}`; })).psd;
+      } else {
+        psd = agPsd.readPsd(buf, { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, throwForMissingFeatures: false, logMissingFeatures: false });
+      }
+      compareData = { name: file.name, list: flattenForCompare(psd.children) };
+      renderCompare();
+    } catch (e) {
+      console.error(e);
+      box.innerHTML = '';
+      box.append(h('p', { class: 'muted small', text: '読み込めませんでした：' + (e && e.message ? e.message : e) }));
+    }
+  }
+  function renderCompare() {
+    const box = $('#compare-result');
+    if (!compareData || !state.psd) return;
+    box.innerHTML = '';
+    const res = compareTrees(compareData.list, flattenForCompare(state.psd.children));
+    const nodeOf = l => state.byId.get(idOf(l));
+    const sections = [
+      ['added', '追加されたレイヤー', 'c-ok', x => x.path, x => x.layer],
+      ['removed', '削除されたレイヤー', 'c-err', x => x.path, null],
+      ['renamed', '名前が変わったレイヤー', 'c-warn', x => `${x.o.name || '(名称未設定)'} → ${x.e.name || '(名称未設定)'}`, x => x.e.layer, x => x.e.parent],
+      ['moved', '別のフォルダへ移動', 'c-clip', x => `${x.e.name}：${x.o.parent || '(ルート)'} → ${x.e.parent || '(ルート)'}`, x => x.e.layer],
+      ['resized', '位置・大きさが変わった', 'c-mask', x => x.e.path, x => x.e.layer],
+      ['visibility', '表示／非表示が変わった', 'c-muted', x => `${x.e.path}（${x.e.hidden ? '非表示に' : '表示に'}）`, x => x.e.layer],
+    ];
+    const total = sections.reduce((a, [k]) => a + res[k].length, 0);
+    box.append(h('div', { class: 'cmp-head' },
+      h('span', {}, h('b', { text: compareData.name }), ' → 今のファイル'),
+      h('span', { class: 'muted small', text: total ? `違い ${total} 件` : '' }),
+      h('button', { class: 'btn btn-sm', text: '結果をコピー', onclick: () => copy(compareText(res, sections), '比較結果をコピーしました') }),
+      h('button', { class: 'btn btn-sm btn-ghost', text: 'もう一度比較', title: '今の状態（編集後）でもう一度比べます', onclick: renderCompare })));
+    if (!total) { box.append(h('div', { class: 'empty-state', text: 'レイヤー構成に違いはありません 🎉' })); return; }
+    for (const [key, label, cls, text, layerOf, sub] of sections) {
+      const items = res[key];
+      if (!items.length) continue;
+      const sec = h('details', { class: 'cmp-sec', open: true }, h('summary', {}, h('span', { class: 'badge ' + cls, text: items.length }), ' ' + label));
+      for (const x of items) {
+        const l = layerOf && layerOf(x);
+        const n = l && nodeOf(l);
+        sec.append(h('div', { class: 'cmp-item' + (n ? ' link' : ''), title: n ? 'クリックでこのレイヤーを選択' : '', onclick: n ? () => { switchTab('tree'); revealAndSelect(n); } : null },
+          h('span', { text: text(x) }), sub && sub(x) ? h('span', { class: 'muted small', text: sub(x) }) : null));
+      }
+      box.append(sec);
+    }
+  }
+  function compareText(res, sections) {
+    const lines = [`比較：${compareData.name} → ${state.fileName}`];
+    for (const [key, label, , text] of sections) {
+      if (!res[key].length) continue;
+      lines.push('', `■ ${label}（${res[key].length}）`, ...res[key].map(x => '・' + text(x)));
+    }
+    return lines.join('\n');
+  }
+  $('#compare-input').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadCompareFile(f); });
   /* ================= タブ ================= */
   function switchTab(name) {
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
-    $('#tab-tree').classList.toggle('hidden', name !== 'tree');
-    $('#tab-diff').classList.toggle('hidden', name !== 'diff');
+    $$('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== 'tab-' + name));
   }
   $$('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
 
@@ -2139,6 +2649,7 @@
       state.renames.clear();
       state.visChanges.clear();
       state.edits = 0;
+      clearAutosave();
       const parts = [];
       if (summary.apply) parts.push(`マスク適用 ${summary.apply}`);
       if (summary.delete) parts.push(`マスク削除 ${summary.delete}`);

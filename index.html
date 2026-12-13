@@ -62,12 +62,20 @@
       <div class="file-info">
         <h2 id="file-name" class="file-name">file.psd</h2>
         <div id="file-tags" class="file-tags"></div>
+        <span id="autosave-note" class="autosave-note" title="変更はこのブラウザに自動で保存されます。閉じても、次に同じファイルを開いたときに続きから再開できます。"></span>
       </div>
       <div class="file-actions">
         <button id="report-btn" class="btn">
           <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           レポートをコピー
         </button>
+        <div class="history-wrap">
+          <button id="history-btn" class="btn" title="操作履歴（Ctrl+Z 元に戻す ／ Ctrl+Shift+Z やり直し）" disabled>
+            <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+            履歴
+          </button>
+          <div id="history-pop" class="history-pop hidden"></div>
+        </div>
         <button id="reset-btn" class="btn">
           <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
           別のファイル
@@ -78,6 +86,12 @@
         </button>
       </div>
     </section>
+
+    <div id="restore-bar" class="restore-bar hidden" role="status">
+      <span id="restore-text"></span>
+      <button id="restore-yes" class="btn btn-sm btn-primary">続きから再開</button>
+      <button id="restore-no" class="btn btn-sm btn-ghost">破棄する</button>
+    </div>
 
     <div class="grid">
       <!-- 左: サマリー & 診断 -->
@@ -96,6 +110,7 @@
           <div class="score-text">
             <p id="score-title" class="score-title">—</p>
             <p id="score-sub" class="score-sub"></p>
+            <button id="fix-start" class="btn btn-sm btn-primary fix-start" title="要対応・注意のあるレイヤーを1つずつ順番に表示します（N で次へ）">順番に直す ▶</button>
           </div>
         </section>
 
@@ -111,6 +126,7 @@
         <div class="tabs" role="tablist">
           <button class="tab active" data-tab="tree" role="tab">レイヤー階層</button>
           <button class="tab" data-tab="diff" role="tab">差分情報</button>
+          <button class="tab" data-tab="compare" role="tab">比較</button>
         </div>
 
         <div id="tab-tree" class="tab-panel">
@@ -134,6 +150,7 @@
             <span><i class="lg lg-mask"></i>マスク</span>
             <span><i class="lg lg-pend"></i>変更予定</span>
           </div>
+          <div id="fix-bar" class="fix-bar hidden"></div>
           <div id="tree" class="tree" role="tree"></div>
         </div>
 
@@ -143,6 +160,14 @@
             <button id="copy-diff-btn" class="btn btn-sm">差分コピー</button>
           </div>
           <div id="diff-list" class="diff-list"></div>
+        </div>
+
+        <div id="tab-compare" class="tab-panel hidden">
+          <div class="tree-toolbar">
+            <p class="muted small">前のバージョンのPSD／CLIPを選ぶと、今開いているファイルとの違い（追加・削除・名前変更・移動）を一覧にします。</p>
+            <label class="btn btn-sm btn-primary">比較するファイルを選ぶ<input id="compare-input" type="file" accept=".psd,.clip" hidden></label>
+          </div>
+          <div id="compare-result" class="compare-result"></div>
         </div>
       </section>
 
@@ -161,6 +186,7 @@
           <div class="preview-wrap checker">
             <canvas id="preview"></canvas>
             <canvas id="preview-overlay"></canvas>
+            <button id="pv-expand" class="pv-expand" type="button" title="大きく表示（ダブルクリックでも開きます）" aria-label="大きく表示">⤢</button>
           </div>
           <p id="preview-note" class="muted small"></p>
         </section>
