@@ -361,6 +361,31 @@ button { font: inherit; color: inherit; }
 .replace-box { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
 .tree-rename { flex: 1; min-width: 0; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--accent); background: var(--surface); color: var(--text); font: inherit; font-weight: inherit; outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
 
+/* ===== Wordbank ===== */
+.nm-panel { display: flex; flex-direction: column; gap: 8px; }
+.namer-head .seg { flex-shrink: 0; }
+.wb-tools { display: flex; gap: 6px; }
+.wb-tools .nm-input { flex: 1; min-width: 0; }
+.wb-list { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow: auto; scrollbar-width: thin; padding-right: 2px; }
+.wb-cat { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; font-weight: 800; color: var(--muted); letter-spacing: .04em; }
+.wb-cat:first-child { margin-top: 0; }
+.wb-count { font-weight: 600; opacity: .6; }
+.wb-x { margin-left: auto; border: none; background: none; color: var(--err); cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 4px; }
+.wb-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.wb-chip {
+  padding: 4px 9px; border-radius: 99px; font-size: 12px; cursor: pointer; line-height: 1.4;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  transition: background .12s, border-color .12s, color .12s, transform .08s;
+}
+.wb-chip:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.wb-chip:active { transform: scale(.95); }
+.wb-chip.editing { border-style: dashed; }
+.wb-chip.editing:hover { border-color: var(--err); color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent); }
+.wb-add { width: 110px; padding: 3px 9px; border-radius: 99px; border: 1px dashed var(--border); background: transparent; color: var(--text); font: inherit; font-size: 12px; outline: none; }
+.wb-add:focus { border-color: var(--accent); border-style: solid; }
+.wb-add-cat { width: 100%; margin-top: 8px; border-radius: 8px; }
+.wb-edit-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+
 /* ===== Detail ===== */
 .title-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
 .title-row .btn { flex-shrink: 0; }

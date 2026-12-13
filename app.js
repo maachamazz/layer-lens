@@ -1088,6 +1088,150 @@
   });
   $('#nm-undo').addEventListener('click', undoRename);
 
+  $$('[data-nmtab]').forEach(b => b.addEventListener('click', () => {
+    $$('[data-nmtab]').forEach(x => x.classList.toggle('active', x === b));
+    $('#nm-words').classList.toggle('hidden', b.dataset.nmtab !== 'words');
+    $('#nm-tools').classList.toggle('hidden', b.dataset.nmtab !== 'tools');
+  }));
+
+  /* ================= 単語帳 ================= */
+  // 初期の単語は、実際の Live2D 用 PSD（パーツ 部位 修飾 番号 L/R の順で命名）でよく使われていた単語から作成
+  const DEFAULT_WORDBANK = [
+    { name: '描き分け', words: ['線画', '塗り', '影', '落ち影', 'ハイライト', 'ベース', '皺', '柄', '模様', '線', '裏地', '縁', 'キラキラ', 'マスク', 'ガイド'] },
+    { name: '位置', words: ['前', '後ろ', '上', '中', '下', '横', '奥', '長', '短'] },
+    { name: '髪', words: ['前髪', '後ろ髪', 'サイドカール', 'インテーク', 'アホ毛', 'くせ毛', '三つ編み'] },
+    { name: '顔', words: ['顔', '目', '白目', '瞳', '瞳孔', 'まつ毛', '上まつ毛', '中まつ毛', '下まつ毛', '横まつ毛', '二重', 'アイシャドウ', '眉', '鼻', 'ほっぺ', '口', '口内', '上唇', '下唇', '上歯', '下歯', '牙', '舌'] },
+    { name: '表情・差分', words: ['差分', '通常', '笑顔', '照れ', 'おこ', 'うるうる', '青ざめ', 'ハート目', 'しいたけ目', '丸目', 'グルグル目', '閉じ口', 'あ', 'い', 'う', 'え', 'お'] },
+    { name: '体', words: ['身体', '首', '鎖骨', '胴体', '腕', '手', '太もも', 'ふくらはぎ', '膝', '足', 'おへそ', '素肌', '関節', '尻尾', '猫耳'] },
+    { name: '服', words: ['アウター', 'シャツ', 'ベスト', 'ニット', 'キャミ', 'スカート', '襟', '胴', 'ポッケ', 'ボタン', 'ネクタイ', '紐', '靴', '靴下'] },
+    { name: '装飾・小物', words: ['装飾', 'リボン', '腰リボン', 'ガーターリボン', 'フリル', '宝石', '真珠', 'アクセ', '帽子', '鞄', '鈴', '首輪'] },
+  ];
+  let wbEdit = false;
+  function loadWordbank() {
+    try {
+      const v = JSON.parse(localStorage.getItem('ll-wordbank') || 'null');
+      if (Array.isArray(v) && v.every(c => c && typeof c.name === 'string' && Array.isArray(c.words))) return v;
+    } catch (e) { /* 初期値を使う */ }
+    return JSON.parse(JSON.stringify(DEFAULT_WORDBANK));
+  }
+  function saveWordbank(bank) {
+    try { localStorage.setItem('ll-wordbank', JSON.stringify(bank)); } catch (e) { toast('単語帳を保存できませんでした', 'error'); }
+  }
+  const isTailToken = t => /^(\d+|[LR])$/.test(t);
+  // どちらか一方しか付かない単語（付け直すと入れ替わる）
+  const RIVAL_WORDS = [['線画', '塗り'], ['前', '後ろ'], ['長', '短']];
+
+  // 名前に単語を足す。未命名なら単語で置き換え、同じ単語が既にあれば足さない
+  function addWordToName(name, word, beforeTail) {
+    if (isUnnamed(name)) return word;
+    const tokens = name.trim().split(/ +/);
+    if (tokens.includes(word)) return name;
+    const rivals = RIVAL_WORDS.find(g => g.includes(word));
+    const r = rivals ? tokens.findIndex(t => rivals.includes(t)) : -1;
+    if (r >= 0) { tokens[r] = word; return tokens.join(SEP); }
+    let i = tokens.length;
+    if (beforeTail) while (i > 0 && isTailToken(tokens[i - 1])) i--;
+    if (i === 0) i = tokens.length; // 「1」「L」だけの名前は末尾に
+    tokens.splice(i, 0, word);
+    return tokens.join(SEP);
+  }
+
+  function wbApply(word) {
+    const sel = selectedNodes();
+    if (!sel.length) { toast('単語を付けるレイヤーを選択してください', 'error'); return; }
+    const before = $('#wb-before-tail').checked;
+    const k = applyNames(sel.map(n => ({ n, name: addWordToName(n.name, word, before) })), `単語「${word}」`);
+    toast(k ? `${k} 個に「${word}」を追加しました` : `「${word}」は既に入っています`);
+  }
+
+  function renderWordbank() {
+    const bank = loadWordbank();
+    const q = $('#wb-filter').value.trim();
+    const box = $('#wb-list');
+    box.innerHTML = '';
+    bank.forEach((cat, ci) => {
+      const words = q ? cat.words.filter(w => w.includes(q)) : cat.words;
+      if (!words.length && !wbEdit) return;
+      const head = h('div', { class: 'wb-cat' }, h('span', { text: cat.name }), h('span', { class: 'wb-count', text: cat.words.length }));
+      if (wbEdit) head.append(h('button', { class: 'wb-x', title: 'このグループを削除', 'aria-label': `${cat.name}を削除`, text: '×', onclick: () => {
+        if (cat.words.length && !confirm(`「${cat.name}」の単語 ${cat.words.length} 個をまとめて削除しますか？`)) return;
+        bank.splice(ci, 1); saveWordbank(bank); renderWordbank();
+      } }));
+      const chips = h('div', { class: 'wb-chips' });
+      for (const w of words) {
+        chips.append(h('button', {
+          class: 'wb-chip' + (wbEdit ? ' editing' : ''), text: wbEdit ? `${w} ×` : w,
+          title: wbEdit ? `「${w}」を削除` : `選択中のレイヤー名に「${w}」を追加`,
+          onclick: () => {
+            if (!wbEdit) return wbApply(w);
+            cat.words = cat.words.filter(x => x !== w); saveWordbank(bank); renderWordbank();
+          },
+        }));
+      }
+      if (wbEdit) {
+        const input = h('input', { class: 'wb-add', type: 'text', placeholder: '＋ 単語を追加' });
+        input.addEventListener('keydown', e => {
+          if (e.key !== 'Enter' || e.isComposing) return;
+          const add = input.value.split(/[ ,、　]+/).map(s => s.trim()).filter(s => s && !cat.words.includes(s));
+          if (!add.length) return;
+          cat.words.push(...add); saveWordbank(bank); renderWordbank();
+          const again = $$('.wb-add', box)[ci]; if (again) again.focus();
+        });
+        chips.append(input);
+      }
+      box.append(head, chips);
+    });
+    if (wbEdit) {
+      const input = h('input', { class: 'wb-add wb-add-cat', type: 'text', placeholder: '＋ 新しいグループ名' });
+      input.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || e.isComposing || !input.value.trim()) return;
+        bank.push({ name: input.value.trim(), words: [] }); saveWordbank(bank); renderWordbank();
+      });
+      box.append(input);
+    }
+    if (!box.childNodes.length) box.append(h('p', { class: 'muted small', text: q ? `「${q}」を含む単語はありません` : '単語がありません' }));
+    $('#wb-edit-tools').classList.toggle('hidden', !wbEdit);
+  }
+
+  // 開いているファイルのレイヤー名から、よく使われている単語（3回以上）を取り込む
+  function wbImport() {
+    if (!state.nodes.length) { toast('ファイルを開いてから取り込んでください', 'error'); return; }
+    const bank = loadWordbank();
+    const known = new Set(bank.flatMap(c => c.words));
+    const count = new Map();
+    for (const n of state.nodes) for (const t of n.name.trim().split(/ +/)) {
+      if (!t || isTailToken(t) || isUnnamed(t) || known.has(t)) continue;
+      count.set(t, (count.get(t) || 0) + 1);
+    }
+    const words = [...count].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1]).map(([w]) => w);
+    if (!words.length) { toast('新しく取り込める単語はありませんでした'); return; }
+    let cat = bank.find(c => c.name === 'このファイル');
+    if (!cat) bank.push(cat = { name: 'このファイル', words: [] });
+    cat.words.push(...words);
+    saveWordbank(bank);
+    renderWordbank();
+    toast(`${words.length} 個の単語を「このファイル」に追加しました`);
+  }
+
+  $('#wb-filter').addEventListener('input', renderWordbank);
+  $('#wb-edit').addEventListener('click', e => {
+    wbEdit = !wbEdit;
+    e.currentTarget.setAttribute('aria-pressed', String(wbEdit));
+    e.currentTarget.textContent = wbEdit ? '完了' : '編集';
+    renderWordbank();
+  });
+  $('#wb-import').addEventListener('click', wbImport);
+  $('#wb-reset').addEventListener('click', () => {
+    if (!confirm('単語帳を初期設定に戻しますか？（追加した単語は消えます）')) return;
+    try { localStorage.removeItem('ll-wordbank'); } catch (e) { /* noop */ }
+    renderWordbank();
+  });
+  try { $('#wb-before-tail').checked = localStorage.getItem('ll-wb-before-tail') !== '0'; } catch (e) { /* 既定はオン */ }
+  $('#wb-before-tail').addEventListener('change', e => {
+    try { localStorage.setItem('ll-wb-before-tail', e.target.checked ? '1' : '0'); } catch (err) { /* noop */ }
+  });
+  renderWordbank();
+
   /* ================= プレビュー ================= */
   const PREVIEW_MAX = 1200;
   let compositeGen = 0;
@@ -1321,8 +1465,8 @@
     return b;
   }
 
-  $$('.seg-btn').forEach(b => b.addEventListener('click', () => {
-    $$('.seg-btn').forEach(x => x.classList.toggle('active', x === b));
+  $$('[data-pv]').forEach(b => b.addEventListener('click', () => {
+    $$('[data-pv]').forEach(x => x.classList.toggle('active', x === b));
     state.previewMode = b.dataset.pv;
     drawPreview();
   }));

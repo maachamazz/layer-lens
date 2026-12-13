@@ -164,10 +164,28 @@
 
         <section class="card namer">
           <div class="namer-head">
-            <h3 class="card-title">命名ツール</h3>
+            <div class="seg" role="tablist">
+              <button class="seg-btn active" data-nmtab="words" role="tab">単語帳</button>
+              <button class="seg-btn" data-nmtab="tools" role="tab">命名ツール</button>
+            </div>
             <span id="nm-count" class="hint">未選択</span>
           </div>
           <p class="muted small namer-help">Ctrl・Shift+クリックで複数選択 ／ 名前をダブルクリックで変更 ／ Ctrl+Z で元に戻す</p>
+
+          <div id="nm-words" class="nm-panel">
+            <div class="wb-tools">
+              <input id="wb-filter" class="nm-input" type="search" placeholder="単語をさがす">
+              <button id="wb-edit" class="btn btn-sm" aria-pressed="false">編集</button>
+            </div>
+            <label class="check small" title="「目 L」に「影」→「目 影 L」のように、末尾の番号や L/R の前に入れます"><input id="wb-before-tail" type="checkbox" checked> <span>番号・L/R の前に入れる</span></label>
+            <div id="wb-list" class="wb-list"></div>
+            <div id="wb-edit-tools" class="wb-edit-tools hidden">
+              <button id="wb-import" class="btn btn-sm" title="開いているファイルのレイヤー名から、よく使われている単語を「このファイル」に追加します">このファイルの単語を取り込む</button>
+              <button id="wb-reset" class="btn btn-sm btn-ghost">初期設定に戻す</button>
+            </div>
+          </div>
+
+          <div id="nm-tools" class="nm-panel hidden">
           <button id="nm-auto" class="btn btn-primary btn-block" title="選択フォルダー直下の未命名レイヤーに「フォルダー名 1, 2…」を付けます">選択フォルダー内を連番命名</button>
           <label class="check small"><input id="nm-auto-deep" type="checkbox"> <span>中のフォルダーにもそれぞれ適用</span></label>
           <div class="stamp-grid">
@@ -192,6 +210,7 @@
             <input id="nm-rep" class="nm-input" type="text" placeholder="置換後（空欄なら削除）">
             <label class="check small"><input id="nm-children" type="checkbox"> <span>フォルダーの中身も対象にする</span></label>
             <button id="nm-replace" class="btn btn-sm">置換する</button>
+          </div>
           </div>
           <button id="nm-undo" class="btn btn-sm btn-ghost btn-block" disabled>元に戻す</button>
         </section>
