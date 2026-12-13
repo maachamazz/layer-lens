@@ -82,13 +82,13 @@
     <div class="grid">
       <!-- 左: サマリー & 診断 -->
       <aside class="col col-left">
-        <section class="card stats">
+        <section class="card stats" data-card="stats" data-title="レイヤー数">
           <div class="stat"><span class="stat-num" id="st-layers">0</span><span class="stat-label">レイヤー</span></div>
           <div class="stat"><span class="stat-num" id="st-groups">0</span><span class="stat-label">フォルダ</span></div>
           <div class="stat"><span class="stat-num" id="st-total">0</span><span class="stat-label">合計</span></div>
         </section>
 
-        <section class="card score-card">
+        <section class="card score-card" data-card="score" data-title="スコア">
           <div class="score-ring" id="score-ring">
             <svg viewBox="0 0 36 36"><circle class="ring-bg" cx="18" cy="18" r="15.5"/><circle class="ring-fg" id="ring-fg" cx="18" cy="18" r="15.5" pathLength="100"/></svg>
             <span id="score-num">—</span>
@@ -99,11 +99,12 @@
           </div>
         </section>
 
-        <section class="card">
+        <section class="card" data-card="checks" data-title="データ診断">
           <h3 class="card-title">データ診断 <span class="hint">クリックで絞り込み</span></h3>
           <div id="checks" class="checks"></div>
         </section>
       </aside>
+      <div class="gutter" data-gutter="left" title="ドラッグで幅を変更（ダブルクリックで元に戻す）"></div>
 
       <!-- 中央: ツリー -->
       <section class="col col-center card">
@@ -145,9 +146,11 @@
         </div>
       </section>
 
+      <div class="gutter" data-gutter="right" title="ドラッグで幅を変更（ダブルクリックで元に戻す）"></div>
+
       <!-- 右: プレビュー & 詳細 -->
       <aside class="col col-right">
-        <section class="card preview-card">
+        <section class="card preview-card" data-card="preview" data-title="プレビュー">
           <div class="preview-head">
             <h3 class="card-title">プレビュー</h3>
             <div class="seg" role="group">
@@ -162,60 +165,42 @@
           <p id="preview-note" class="muted small"></p>
         </section>
 
-        <section class="card namer">
+        <section class="card namer" data-card="namer" data-title="命名">
           <div class="namer-head">
-            <div class="seg" role="tablist">
-              <button class="seg-btn active" data-nmtab="words" role="tab">単語帳</button>
-              <button class="seg-btn" data-nmtab="tools" role="tab">命名ツール</button>
-            </div>
+            <h3 class="card-title">命名</h3>
             <span id="nm-count" class="hint">未選択</span>
           </div>
-          <p class="muted small namer-help">Ctrl・Shift+クリックで複数選択 ／ 名前をダブルクリックで変更 ／ Ctrl+Z で元に戻す</p>
-
-          <div id="nm-words" class="nm-panel">
-            <div class="wb-tools">
-              <input id="wb-filter" class="nm-input" type="search" placeholder="単語をさがす">
-              <button id="wb-edit" class="btn btn-sm" aria-pressed="false">編集</button>
-            </div>
-            <label class="check small" title="「目 L」に「影」→「目 影 L」のように、末尾の番号や L/R の前に入れます"><input id="wb-before-tail" type="checkbox" checked> <span>番号・L/R の前に入れる</span></label>
-            <div id="wb-list" class="wb-list"></div>
-            <div id="wb-edit-tools" class="wb-edit-tools hidden">
-              <button id="wb-import" class="btn btn-sm" title="開いているファイルのレイヤー名から、よく使われている単語を「このファイル」に追加します">このファイルの単語を取り込む</button>
-              <button id="wb-reset" class="btn btn-sm btn-ghost">初期設定に戻す</button>
-            </div>
-          </div>
-
-          <div id="nm-tools" class="nm-panel hidden">
-          <button id="nm-auto" class="btn btn-primary btn-block" title="選択フォルダー直下の未命名レイヤーに「フォルダー名 1, 2…」を付けます">選択フォルダー内を連番命名</button>
-          <label class="check small"><input id="nm-auto-deep" type="checkbox"> <span>中のフォルダーにもそれぞれ適用</span></label>
-          <div class="stamp-grid">
-            <button class="btn btn-sm" data-stamp="R" title="末尾に「 R」（L なら置き換え）">＋ R</button>
-            <button class="btn btn-sm" data-stamp="L" title="末尾に「 L」（R なら置き換え）">＋ L</button>
-            <button class="btn btn-sm" data-stamp="線画" title="末尾に「 線画」（塗り なら置き換え）">＋ 線画</button>
-            <button class="btn btn-sm" data-stamp="塗り" title="末尾に「 塗り」（線画 なら置き換え）">＋ 塗り</button>
-          </div>
-          <div id="nm-custom" class="stamp-grid"></div>
-          <div class="stamp-grid">
+          <div class="nm-quick">
+            <button id="nm-auto" class="btn btn-sm btn-primary" title="選択フォルダー直下の未命名レイヤーに「フォルダー名 1, 2…」を付けます">フォルダー内を連番</button>
+            <button class="btn btn-sm" data-stamp="L" title="末尾に「 L」（R なら置き換え）">L</button>
+            <button class="btn btn-sm" data-stamp="R" title="末尾に「 R」（L なら置き換え）">R</button>
             <button id="nm-space" class="btn btn-sm" title="連続した半角スペースを1つに＋前後の空白を削除（未選択なら全レイヤー）">スペース整理</button>
             <button id="nm-dedupe" class="btn btn-sm" title="同じ名前のレイヤーに「 1, 2…」を付けて区別（未選択なら同名レイヤーすべて）">同名に連番</button>
           </div>
-          <div class="add-row">
-            <input id="nm-new" class="nm-input" type="text" placeholder="スタンプにする単語">
-            <button id="nm-add" class="btn btn-sm">追加</button>
-            <button id="nm-del-mode" class="btn btn-sm">削除</button>
+          <div class="nm-opts">
+            <label class="check small" title="「フォルダー内を連番」を、中のフォルダーにもそれぞれ適用します"><input id="nm-auto-deep" type="checkbox"> <span>連番を中のフォルダーにも</span></label>
+            <label class="check small" title="「目 L」に「影」→「目 影 L」のように、末尾の番号や L/R の前に入れます"><input id="wb-before-tail" type="checkbox" checked> <span>単語は番号・L/R の前に</span></label>
           </div>
-          <div class="replace-box">
-            <span class="small muted">名前の置換（選択中のレイヤー／フォルダー）</span>
+          <div class="wb-tools">
+            <input id="wb-filter" class="nm-input" type="search" placeholder="単語をさがす">
+            <button id="wb-edit" class="btn btn-sm" aria-pressed="false">編集</button>
+          </div>
+          <div id="wb-list" class="wb-list"></div>
+          <div id="wb-edit-tools" class="wb-edit-tools hidden">
+            <button id="wb-import" class="btn btn-sm" title="開いているファイルのレイヤー名から、よく使われている単語を「このファイル」に追加します">このファイルの単語を取り込む</button>
+            <button id="wb-reset" class="btn btn-sm btn-ghost">初期設定に戻す</button>
+          </div>
+          <details class="replace-box">
+            <summary class="small">名前の置換</summary>
             <input id="nm-find" class="nm-input" type="text" placeholder="置換前（探す文字）">
             <input id="nm-rep" class="nm-input" type="text" placeholder="置換後（空欄なら削除）">
             <label class="check small"><input id="nm-children" type="checkbox"> <span>フォルダーの中身も対象にする</span></label>
             <button id="nm-replace" class="btn btn-sm">置換する</button>
-          </div>
-          </div>
+          </details>
           <button id="nm-undo" class="btn btn-sm btn-ghost btn-block" disabled>元に戻す</button>
         </section>
 
-        <section id="detail" class="card detail">
+        <section id="detail" class="card detail" data-card="detail" data-title="詳細">
           <p class="muted empty-detail">レイヤーをクリックすると詳細を表示します。</p>
         </section>
       </aside>
@@ -249,6 +234,11 @@
         <span>キャンバス外と判定する割合（%）</span>
         <input id="set-out" type="number" min="1" max="100" step="1">
       </label>
+      <div class="field">
+        <span>画面のレイアウト</span>
+        <small>パネルの上にマウスを乗せると出る「⠿」をドラッグで移動、「▾」で折りたたみ。列の境目をドラッグで幅を変更できます。</small>
+        <button id="layout-reset" type="button" class="btn btn-sm">レイアウトを元に戻す</button>
+      </div>
       <div class="dlg-actions">
         <button value="cancel" class="btn">キャンセル</button>
         <button id="settings-save" value="ok" class="btn btn-primary">保存して再チェック</button>
@@ -261,6 +251,13 @@
     <div class="viewer-bar">
       <span id="viewer-title" class="viewer-title"></span>
       <span id="viewer-status" class="viewer-status"></span>
+      <div id="eraser-tools" class="viewer-tools eraser-tools hidden">
+        <label class="er-size" title="ブラシの大きさ（[ と ] キーでも変更）">消しゴム <input id="er-size" type="range" min="1" max="300" value="40"> <span id="er-size-num">40px</span></label>
+        <label class="check small er-under" title="ほかのレイヤーを薄く表示します"><input id="er-under" type="checkbox" checked> <span>下絵</span></label>
+        <button id="er-undo" class="btn btn-sm" title="Ctrl+Z" disabled>1つ戻す</button>
+        <button id="er-cancel" class="btn btn-sm btn-ghost">キャンセル</button>
+        <button id="er-done" class="btn btn-sm btn-primary" title="Enter">完了</button>
+      </div>
       <div class="viewer-tools">
         <button class="icon-btn" data-vz="out" title="縮小（-）" aria-label="縮小">−</button>
         <span id="viewer-zoom" class="viewer-zoom">100%</span>
@@ -273,11 +270,13 @@
     </div>
     <div id="viewer-stage" class="viewer-stage" data-bg="checker">
       <div id="viewer-wrap" class="viewer-wrap">
+        <canvas id="viewer-under" class="viewer-under hidden"></canvas>
         <canvas id="viewer-canvas"></canvas>
         <div id="viewer-sel" class="viewer-sel hidden"></div>
       </div>
+      <div id="viewer-brush" class="viewer-brush hidden"></div>
     </div>
-    <p class="viewer-hint">ホイールで拡大・縮小 ／ ドラッグで移動 ／ ダブルクリックで等倍⇔全体</p>
+    <p id="viewer-hint" class="viewer-hint">ホイールで拡大・縮小 ／ ドラッグで移動 ／ ダブルクリックで等倍⇔全体</p>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
